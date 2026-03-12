@@ -1,0 +1,14 @@
+@import url('https://fonts.googleapis.com/css2?family=Oswald:wght@400;700&family=Roboto:wght@400;500;700&display=swap');
+
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  body {
+    @apply bg-gfg-dark-bg text-gfg-text-light font-body;
+    position: relative;
+    min-height: 100vh;
+    overflow-x: hidden;
+  }
+}
