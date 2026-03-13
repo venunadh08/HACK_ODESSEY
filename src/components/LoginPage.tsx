@@ -74,9 +74,9 @@ const LoginPage: React.FC<LoginPageProps> = ({ onLogin }) => {
     <div className="min-h-screen w-full flex items-center justify-center p-4">
       <div className="relative z-10 w-full max-w-md mx-auto py-12">
       <div className="text-center mb-10">
-          <div className="mb-6 flex flex-row items-center justify-center gap-3 sm:gap-6 transform hover:scale-105 transition-transform duration-500">
+          <div className="mb-6 flex flex-row items-center justify-center gap-4 transform hover:scale-105 transition-transform duration-500">
             <img src={gfgLogo} alt="ACM Logo" className="h-16 sm:h-24 drop-shadow-[0_0_15px_rgba(255,255,255,0.2)]" />
-            <X className="w-4 h-4 sm:w-6 sm:h-6 text-gfg-gold/50" />
+            <X className="w-5 h-5 text-gfg-gold/50" />
             <img src={acm_logo} alt="Partner Logo" className="h-16 sm:h-24 rounded-xl border border-white/10 shadow-lg" />
           </div>
 

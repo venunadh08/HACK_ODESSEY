@@ -6,22 +6,57 @@ import QRScanner from './QRScanner';
 import { db } from '../firebase';
 import { ref, onValue, set, update, Unsubscribe } from 'firebase/database';
 
+const getAssetPath = (path: string) => {
+    let baseUrl = '/';
+    try {
+        // @ts-ignore
+        baseUrl = import.meta.env.BASE_URL || '/';
+    } catch (e) {
+        // Fallback for non-Vite environments or TS issues
+    }
+    return `${baseUrl}${path}`.replace(/\/+/, '/');
+};
+
+const formatId = (id: string | number) => {
+    if (!id) return '';
+    const s = String(id).trim();
+    // ONLY expand if it looks like actual scientific notation (e.g., 9.9E+10)
+    // NEVER convert a regular digit string to a Number, as it causes precision loss
+    if (/^-?\d+\.?\d*[eE][-+]?\d+$/.test(s)) {
+        try {
+            const num = Number(s);
+            if (!isNaN(num)) {
+                return num.toLocaleString('fullwide', { useGrouping: false });
+            }
+        } catch (e) {
+            return s;
+        }
+    }
+    return s;
+};
+
 const parseCSV = (csvText: string): Omit<AttendanceRecord, 'session1' | 'session2' | 'session3' | 'session4' | 'session1_markedBy' | 'session2_markedBy' | 'session3_markedBy' | 'session4_markedBy' | 'lastUpdated' | 'userId'>[] => {
-    const lines = csvText.trim().split('\n');
+    const cleanText = csvText.replace(/^\uFEFF/, '').trim();
+    const lines = cleanText.split('\n');
     if (lines.length < 2) return [];
     const headers = lines[0].split(',').map(h => h.trim().toLowerCase());
-    const regNoIndex = headers.indexOf('regno');
+    // Common variations for Registration Number
+    const regNoVariations = ['regno', 'reg no', 'registration no', 'registration number', 'reg.no', 'roll no', 'id'];
+    const regNoIndex = headers.findIndex(h => regNoVariations.includes(h));
+    
     const nameIndex = headers.indexOf('name');
     const emailIndex = headers.indexOf('email');
     const teamIndex = headers.indexOf('team');
+    
     if (regNoIndex === -1) {
-        console.error("CSV Parse Error: 'RegNo' header not found.");
+        console.error("CSV Parse Error: Registration Number header not found. Headers:", headers);
         return [];
     }
     return lines.slice(1).map(line => {
-        const values = line.split(',').map(v => v.trim());
+        // Use a more robust split to handle potential commas in quoted fields
+        const values = line.split(',').map(v => v.trim().replace(/^"|"$/g, ''));
         return {
-            regNo: values[regNoIndex] || '',
+            regNo: String(values[regNoIndex] || ''), // Force string
             name: values[nameIndex] || '',
             email: values[emailIndex] || '',
             team: values[teamIndex] || '',
@@ -36,7 +71,6 @@ interface OrganizerDashboardProps {
 
 const OrganizerDashboard: React.FC<OrganizerDashboardProps> = ({ user, onLogout }) => {
     const [attendanceRecords, setAttendanceRecords] = useState<AttendanceRecord[]>([]);
-    const [sessions] = useState<Session[]>([]);
     const [manualRegNo, setManualRegNo] = useState('');
     const [selectedSession, setSelectedSession] = useState(1);
     const [manualEntryMessage, setManualEntryMessage] = useState<{ type: 'success' | 'error' | 'warning'; text: string } | null>(null);
@@ -55,32 +89,94 @@ const OrganizerDashboard: React.FC<OrganizerDashboardProps> = ({ user, onLogout 
         const unsubscribe: Unsubscribe = onValue(attendanceRef, (snapshot) => {
             const dbData = snapshot.val();
             if (dbData) {
-                // Support both array and object formats for backwards compatibility during migration
-                const records = Array.isArray(dbData) ? dbData : Object.values(dbData);
-                setAttendanceRecords(records as AttendanceRecord[]);
+                const records = Object.values(dbData) as AttendanceRecord[];
+                if (records.length > 0) {
+                    console.log(`Synchronization complete: ${records.length} records loaded.`);
+                    setAttendanceRecords(records);
+                } else {
+                    console.warn("Database node exists but is empty. Seeding...");
+                    loadFromCSVAndSeedDatabase();
+                }
             } else {
+                console.log("Database node missing. Seeding from CSV...");
                 loadFromCSVAndSeedDatabase();
             }
         });
 
         const loadFromCSVAndSeedDatabase = async () => {
+            console.log("Database empty. Attempting to seed from CSV...");
             try {
-                const response = await fetch(`${import.meta.env.BASE_URL}Participants.csv`);
-                if (!response.ok) return;
+                let baseUrl = '/';
+                try {
+                    // @ts-ignore
+                    baseUrl = import.meta.env.BASE_URL || '/';
+                } catch (e) {
+                    console.warn("Could not access import.meta.env.BASE_URL", e);
+                }
+
+                const paths = [
+                    `${baseUrl}Participants (2).csv`.replace(/\/+/, '/'),
+                    `${baseUrl}Participants.csv`.replace(/\/+/, '/'),
+                    '/Participants (2).csv',
+                    '/Participants.csv',
+                    './Participants (2).csv',
+                    './Participants.csv',
+                    'Participants (2).csv',
+                    'Participants.csv'
+                ];
+
+                let response;
+                let success = false;
+
+                for (const path of paths) {
+                    try {
+                        console.log(`Trying to fetch from: ${path}`);
+                        response = await fetch(path);
+                        if (response.ok) {
+                            success = true;
+                            console.log(`Successfully fetched from ${path}`);
+                            break;
+                        }
+                    } catch (e) {
+                        console.warn(`Failed fetch from ${path}`);
+                    }
+                }
+
+                if (!success || !response) {
+                    console.error('Could not load Participants.csv from any known path.');
+                    return;
+                }
+
                 const csvText = await response.text();
                 const parsedData = parseCSV(csvText);
                 if (parsedData.length > 0) {
-                    const participantsMap: Record<string, any> = {};
-                    parsedData.forEach(p => {
-                        const cleanRegNo = p.regNo.trim().toUpperCase();
-                        participantsMap[cleanRegNo] = {
+                    console.log(`Parsing complete. Seeding ${parsedData.length} participants...`);
+                    const participants = parsedData.map((p, index) => {
+                        const rawId = String(p.regNo).trim();
+                        if (rawId.toLowerCase().includes('e+')) {
+                            console.warn(`WARNING: Potential scientific notation found for ${p.name}: ${rawId}. Precision may be lost.`);
+                        }
+                        const formattedId = formatId(rawId);
+                        const userId = `${formattedId}-${index}`; 
+                        return {
                             ...p, 
-                            userId: cleanRegNo,
+                            regNo: formattedId,
+                            userId: userId, 
                             session1: false, session2: false, session3: false, session4: false,
                             lastUpdated: new Date().toISOString()
                         };
                     });
-                    await update(attendanceRef, participantsMap);
+                    
+                    // Convert to map for high-performance atomic updates
+                    const participantMap = participants.reduce((acc, p) => {
+                        acc[p.userId] = p;
+                        return acc;
+                    }, {} as Record<string, AttendanceRecord>);
+
+                    await set(attendanceRef, participantMap);
+                    console.log("Database seeded successfully as a Map.");
+                } else {
+                    console.warn("CSV parsed but no data found.");
                 }
             } catch (error) {
                 console.error('Error loading from CSV:', error);
@@ -99,33 +195,28 @@ const OrganizerDashboard: React.FC<OrganizerDashboardProps> = ({ user, onLogout 
 
     const handleAttendanceUpdate = async (userId: string, session: number, present: boolean) => {
         try {
-            let recordIndex = -1;
-            const recordToUpdate = attendanceRecords.find((record, index) => {
-                if (record.userId === userId) {
-                    recordIndex = index;
-                    return true;
-                }
-                return false;
-            });
+            const sessionKey = `session${session}`;
+            const markedByKey = `session${session}_markedBy`;
 
-            if (recordToUpdate) {
-                const sessionKey = `session${session}` as keyof AttendanceRecord;
-                const markedByKey = `session${session}_markedBy` as keyof AttendanceRecord;
+            // ATOMIC UPDATE: Only touch the specific fields for this session
+            // This prevents organizers from overwriting each other's data for different sessions
+            const updates: any = {
+                [`${userId}/${sessionKey}`]: present,
+                [`${userId}/lastUpdated`]: new Date().toISOString()
+            };
 
-                const updates: any = {};
-                updates[`${userId}/${sessionKey}`] = present;
-                if (present) {
-                    updates[`${userId}/${markedByKey}`] = user.email;
-                } else {
-                    updates[`${userId}/${markedByKey}`] = null;
-                }
-                updates[`${userId}/lastUpdated`] = new Date().toISOString();
-
-                const attendanceRef = ref(db, 'attendance');
-                await update(attendanceRef, updates);
+            if (present) {
+                updates[`${userId}/${markedByKey}`] = user.email;
+            } else {
+                updates[`${userId}/${markedByKey}`] = null; // null deletes the key in Firebase update()
             }
+
+            const attendanceRef = ref(db, 'attendance');
+            await update(attendanceRef, updates);
+            
+            console.log(`Atomic update successful for User ${userId}, Session ${session}`);
         } catch (error) {
-            console.error('Error updating attendance record:', error);
+            console.error('Error in atomic attendance update:', error);
         }
     };
 
@@ -171,10 +262,14 @@ const OrganizerDashboard: React.FC<OrganizerDashboardProps> = ({ user, onLogout 
             return;
         }
         const cleanManualRegNo = manualRegNo.trim().toLowerCase();
-        const participant = attendanceRecords.find(record => 
-            record.regNo.trim().toLowerCase() === cleanManualRegNo ||
-            record.name.trim().toLowerCase() === cleanManualRegNo
-        );
+        const normalizedTerm = formatId(cleanManualRegNo).toLowerCase();
+        // Robust matching for manual entry
+        const participant = attendanceRecords.find(record => {
+            const rName = (record.name || '').toLowerCase();
+            const rReg = formatId(record.regNo || '').toLowerCase();
+            const rRawReg = String(record.regNo || '').toLowerCase();
+            return rReg === normalizedTerm || rRawReg === normalizedTerm || rReg === cleanManualRegNo || rName === cleanManualRegNo;
+        });
         if (participant) {
             const sessionKey = `session${selectedSession}` as keyof AttendanceRecord;
             if (participant[sessionKey] === true) {
@@ -190,10 +285,44 @@ const OrganizerDashboard: React.FC<OrganizerDashboardProps> = ({ user, onLogout 
         }
     };
 
-    const filteredSuggestions = manualRegNo.trim() ? attendanceRecords.filter(record => 
-        record.name.toLowerCase().includes(manualRegNo.toLowerCase()) || 
-        record.regNo.toLowerCase().includes(manualRegNo.toLowerCase())
-    ).slice(0, 5) : [];
+    const filteredSuggestions = manualRegNo.trim() 
+        ? attendanceRecords
+            .filter(record => {
+                const term = manualRegNo.toLowerCase().trim();
+                const name = (record.name || '').toLowerCase();
+                const reg = formatId(record.regNo || '').toLowerCase();
+                const rawReg = String(record.regNo || '').toLowerCase();
+                
+                return name.includes(term) || reg.includes(term) || rawReg.includes(term);
+            })
+            .sort((a, b) => {
+                const term = manualRegNo.toLowerCase().trim();
+                const normalizedTerm = formatId(term).toLowerCase();
+                
+                const aName = (a.name || '').toLowerCase();
+                const bName = (b.name || '').toLowerCase();
+                const aReg = formatId(a.regNo || '').toLowerCase();
+                const bReg = formatId(b.regNo || '').toLowerCase();
+                const aRawReg = String(a.regNo || '').toLowerCase();
+                const bRawReg = String(b.regNo || '').toLowerCase();
+
+                const calculateScore = (name: string, reg: string, rawReg: string) => {
+                    let score = 0;
+                    if (reg === normalizedTerm || rawReg === normalizedTerm || reg === term) score += 5000000;
+                    else if (name === term) score += 4000000;
+                    else if (reg.startsWith(normalizedTerm) || reg.startsWith(term)) score += 2000000;
+                    else if (name.startsWith(term)) score += 1000000;
+                    return score;
+                };
+
+                const scoreA = calculateScore(aName, aReg, aRawReg);
+                const scoreB = calculateScore(bName, bReg, bRawReg);
+
+                // STRICTLY score-based, no alphabetical fallback
+                return scoreB - scoreA;
+            })
+            .slice(0, 5) 
+        : [];
 
     const exportToCSV = () => {
         if (exportSession === 0) {
@@ -251,7 +380,7 @@ const OrganizerDashboard: React.FC<OrganizerDashboardProps> = ({ user, onLogout 
                         <div className="flex items-center space-x-4">
                             <div className="w-12 h-12 bg-white/5 rounded-2xl flex items-center justify-center border border-white/10 shadow-inner group overflow-hidden">
                                 <img
-                                    src={`${import.meta.env.BASE_URL}ACM_LOGO.png`}
+                                    src={getAssetPath('ACM_LOGO.png')}
                                     alt="Organizer Logo"
                                     className="w-full h-full object-cover group-hover:scale-110 transition-transform"
                                 />

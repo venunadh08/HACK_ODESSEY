@@ -16,16 +16,21 @@ const QRScanner: React.FC<QRScannerProps> = ({ onScan, scanResult, onRegisterSta
     const [cameras, setCameras] = useState<CameraDevice[]>([]);
     const [selectedCameraId, setSelectedCameraId] = useState<string | undefined>(undefined);
     const html5QrCodeRef = useRef<Html5Qrcode | null>(null);
+    const [cameraError, setCameraError] = useState<string | null>(null);
 
     const getCameras = () => {
+        setCameraError(null);
         Html5Qrcode.getCameras().then(devices => {
             if (devices && devices.length) {
                 setCameras(devices);
                 const backCamera = devices.find(device => device.label.toLowerCase().includes('back'));
                 setSelectedCameraId(backCamera ? backCamera.id : devices[0].id);
+            } else {
+                setCameraError("No cameras found. Please ensure you have granted camera permissions.");
             }
         }).catch((err: any) => {
             console.error("Error getting cameras:", err);
+            setCameraError("Failed to access cameras. Please check permissions.");
         });
     };
 
@@ -49,8 +54,9 @@ const QRScanner: React.FC<QRScannerProps> = ({ onScan, scanResult, onRegisterSta
     }, [scanResult]);
 
     const startScanner = async () => {
+        setCameraError(null);
         if (!selectedCameraId) {
-            alert("No camera selected.");
+            setCameraError("No camera selected.");
             return;
         }
 
@@ -81,6 +87,7 @@ const QRScanner: React.FC<QRScannerProps> = ({ onScan, scanResult, onRegisterSta
             setIsScanning(true);
         } catch (err: any) {
             console.error("Failed to start QR scanner", err);
+            setCameraError(`Failed to start camera: ${err.message || 'Unknown error'}`);
         }
     };
 
@@ -120,23 +127,30 @@ const QRScanner: React.FC<QRScannerProps> = ({ onScan, scanResult, onRegisterSta
                 Identity Scan
             </h3>
 
+            {cameraError && (
+                <div className="mb-6 flex items-start space-x-3 p-4 rounded-xl bg-red-500/10 border border-red-500/20 text-red-400 animate-shake">
+                    <AlertCircle className="w-5 h-5 flex-shrink-0 mt-0.5" />
+                    <span className="text-sm font-body font-medium">{cameraError}</span>
+                </div>
+            )}
+
             {!isScanning && cameras.length > 0 && (
                 <div className="mb-4">
-                    <label htmlFor="camera-select" className="block text-sm font-body font-medium text-gfg-blue mb-2">Select Camera</label>
+                    <label htmlFor="camera-select" className="block text-[10px] font-heading font-black text-white/40 uppercase tracking-widest pl-1 mb-2">Target Optical Sensor</label>
                     <div className="flex gap-2">
                         <select
                             id="camera-select"
                             value={selectedCameraId}
                             onChange={(e) => setSelectedCameraId(e.target.value)}
-                            className="w-full px-3 py-2 bg-gfg-dark-bg border border-gfg-border rounded-lg text-gfg-text-light focus:border-gfg-gold focus:ring-1 focus:ring-gfg-gold outline-none"
+                            className="w-full px-4 py-3 bg-black/40 border border-white/10 rounded-xl text-white font-bold outline-none focus:border-gfg-gold/50 transition-all text-sm appearance-none"
                         >
                             {cameras.map((camera: CameraDevice) => (
-                                <option key={camera.id} value={camera.id}>
-                                    {camera.label}
+                                <option key={camera.id} value={camera.id} className="bg-[#1a1a1a]">
+                                    {camera.label || `Camera ${camera.id}`}
                                 </option>
                             ))}
                         </select>
-                        <button onClick={getCameras} title="Refresh Camera List" className="p-2 bg-gfg-dark-bg border border-gfg-border rounded-lg text-gfg-gold hover:bg-gfg-border">
+                        <button onClick={getCameras} title="Refresh Cameras" className="p-3 bg-white/5 border border-white/10 rounded-xl text-gfg-gold hover:bg-white/10 transition-colors">
                             <RefreshCw className="w-5 h-5" />
                         </button>
                     </div>
